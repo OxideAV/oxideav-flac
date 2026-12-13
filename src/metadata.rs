@@ -933,7 +933,7 @@ pub enum PictureType {
     /// 0 — Other.
     Other,
     /// 1 — PNG file icon of 32×32 pixels (RFC 9639 §8.8 cites
-    /// [RFC2083]). Subject to the "one per file" constraint.
+    /// [RFC 2083](https://www.rfc-editor.org/rfc/rfc2083)). Subject to the "one per file" constraint.
     FileIcon32,
     /// 2 — General file icon. Subject to the "one per file" constraint.
     GeneralFileIcon,
@@ -1086,7 +1086,7 @@ pub struct Picture {
     /// IANA media type (`"image/jpeg"`, `"image/png"`, ...) or the
     /// special sentinel `"-->"`, meaning `data` is a URI string
     /// pointing at the image rather than the image bytes themselves
-    /// (RFC 9639 §8.8 plus [RFC3986]). MUST be printable ASCII
+    /// (RFC 9639 §8.8 plus [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986)). MUST be printable ASCII
     /// (`0x20..=0x7E`); the parser enforces this and the writer
     /// rejects strings that fail the same check.
     pub mime_type: String,
@@ -1319,7 +1319,7 @@ impl Picture {
     ///
     /// Returns `Some` only when [`is_uri`](Self::is_uri) holds and the
     /// stored [`data`](Self::data) bytes are valid UTF-8 (a URI is a
-    /// text string per RFC 9639 §8.8 / [RFC3986]); a URI block whose
+    /// text string per RFC 9639 §8.8 / [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986)); a URI block whose
     /// data is not valid UTF-8 is malformed and returns `None`, leaving
     /// the raw bytes available through [`data`](Self::data). For a
     /// block holding embedded image bytes this always returns `None`.
