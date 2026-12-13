@@ -1,3 +1,5 @@
+//! Run the separate corpus checks with `cargo test --test verify_md5 -- --ignored`.
+//!
 //! Integration tests for the verify-decoder MD5 path (RFC 9639 §9.2.1).
 //!
 //! Each reference fixture under `docs/audio/flac/fixtures/<name>/input.flac`
@@ -8,10 +10,6 @@
 //! samples, and compares: a `VerifyOutcome::Match` is independent proof that
 //! our decode is sample-exact against an *external* oracle (the reference
 //! encoder), not just self-consistent with our own encoder.
-//!
-//! When the `docs/` submodule is not checked out, the fixtures are absent;
-//! the test logs a skip and passes (CI without the private submodule still
-//! goes green).
 
 use std::path::PathBuf;
 
@@ -49,22 +47,15 @@ const FIXTURES: &[&str] = &[
 /// encoder stored no MD5) — a mismatch means our decode diverged from the
 /// original PCM the reference encoder hashed.
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn reference_corpus_verifies_md5() {
     let root = fixtures_root();
-    if !root.exists() {
-        eprintln!("skip reference_corpus_verifies_md5: docs/ submodule absent");
-        return;
-    }
-
     let mut checked = 0usize;
     let mut matched = 0usize;
     let mut no_sig = 0usize;
     for name in FIXTURES {
         let path = root.join(name).join("input.flac");
-        let Ok(bytes) = std::fs::read(&path) else {
-            eprintln!("skip {name}: {} not readable", path.display());
-            continue;
-        };
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         checked += 1;
         match verify_stream(&bytes) {
             Ok(VerifyOutcome::Match) => {
@@ -79,10 +70,6 @@ fn reference_corpus_verifies_md5() {
         }
     }
 
-    if checked == 0 {
-        eprintln!("skip reference_corpus_verifies_md5: no input.flac fixtures found");
-        return;
-    }
     eprintln!("verified {checked} fixtures: {matched} Match, {no_sig} NoSignature");
     // Every fixture that ships a signature must verify; at least one of the
     // corpus is expected to carry a real (non-zero) MD5.
@@ -100,30 +87,17 @@ fn reference_corpus_verifies_md5() {
 /// fail — proves the check actually depends on the decoded PCM, not just on
 /// metadata parsing succeeding.
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corrupted_sample_fails_verification() {
     let root = fixtures_root();
-    if !root.exists() {
-        eprintln!("skip corrupted_sample_fails_verification: docs/ submodule absent");
-        return;
-    }
     // Use a fixture known to carry a real MD5; the mono fixed-blocksize file
     // is a plain mono stream so a body-byte flip lands on real audio.
     let path = root
         .join("mono-16bit-44100-fixed-blocksize")
         .join("input.flac");
-    let Ok(mut bytes) = std::fs::read(&path) else {
-        eprintln!("skip corrupted_sample_fails_verification: fixture absent");
-        return;
-    };
-
-    // Confirm the pristine file verifies first; if it has no signature we
-    // cannot test corruption detection against it.
+    let mut bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     match verify_stream(&bytes) {
         Ok(VerifyOutcome::Match) => {}
-        Ok(VerifyOutcome::NoSignature) => {
-            eprintln!("skip corrupted_sample_fails_verification: fixture has no MD5");
-            return;
-        }
         Ok(other) => panic!("unexpected pristine outcome {other:?}"),
         Err(e) => panic!("pristine fixture failed to verify: {e}"),
     }

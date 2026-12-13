@@ -1,3 +1,5 @@
+//! Run the separate corpus checks with `cargo test --test compression_quality -- --ignored`.
+//!
 //! Compression-quality regression guards for the FLAC encoder.
 //!
 //! The encoder's residual-coding pipeline is a minimum-bit
@@ -80,13 +82,7 @@ fn parse_wav(bytes: &[u8]) -> Option<(u16, u32, u16, Vec<u8>)> {
     Some((ch, sr, bits, data))
 }
 
-fn fixtures_root() -> String {
-    concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/audio/flac/fixtures/"
-    )
-    .to_string()
-}
+const FIXTURES_ROOT: &str = "../../docs/audio/flac/fixtures/";
 
 /// Encode an interleaved-PCM frame, then decode it back through this
 /// crate's own decoder and return `(payload_byte_len, recovered_pcm)`.
@@ -319,24 +315,9 @@ const FIXTURE_EXPECTATIONS: &[FixtureExpect] = &[
 ];
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn real_fixtures_roundtrip_bit_exact_and_meet_ratio_floor() {
-    let root = fixtures_root();
-    // The `docs/` corpus is a git submodule that is not checked out in
-    // the crate's CI (which builds the published-crate tree without the
-    // private docs repo). When the fixtures are absent the suite's
-    // synthetic property tests still cover the RDO invariants, so this
-    // case logs `skip` and passes rather than failing — matching the
-    // `docs_corpus` integration test's behaviour. A developer with the
-    // submodule checked out gets the full real-fixture coverage.
-    if !std::path::Path::new(&format!(
-        "{root}{}/expected.wav",
-        FIXTURE_EXPECTATIONS[0].dir
-    ))
-    .exists()
-    {
-        eprintln!("skip real_fixtures: docs/audio/flac/fixtures/ not present (submodule)");
-        return;
-    }
+    let root = FIXTURES_ROOT;
     let mut checked = 0usize;
     for exp in FIXTURE_EXPECTATIONS {
         let wp = format!("{root}{}/expected.wav", exp.dir);
@@ -428,17 +409,9 @@ fn real_fixtures_roundtrip_bit_exact_and_meet_ratio_floor() {
 /// the same total payload size and the same decoded PCM. Verify is a pure
 /// self-check with zero on-wire effect, so any divergence here is a bug.
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn verify_matches_default_on_real_fixtures() {
-    let root = fixtures_root();
-    if !std::path::Path::new(&format!(
-        "{root}{}/expected.wav",
-        FIXTURE_EXPECTATIONS[0].dir
-    ))
-    .exists()
-    {
-        eprintln!("skip verify_matches_default: docs/audio/flac/fixtures/ not present (submodule)");
-        return;
-    }
+    let root = FIXTURES_ROOT;
     for exp in FIXTURE_EXPECTATIONS {
         let wp = format!("{root}{}/expected.wav", exp.dir);
         let bytes =
