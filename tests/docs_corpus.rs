@@ -1,3 +1,6 @@
+//! Run with `cargo test --test docs_corpus -- --ignored` after staging
+//! the separate `docs/audio/flac/fixtures` corpus. Missing inputs fail the run.
+//!
 //! Integration tests against the `docs/audio/flac/fixtures/` corpus.
 //!
 //! Each fixture under `../../docs/audio/flac/fixtures/<name>/` ships:
@@ -22,16 +25,7 @@
 //! 4. Compare per channel: exact match count, max |diff|, RMS error,
 //!    PSNR (in LSBs of the reference's bit depth).
 //!
-//! Tiering:
-//! * `Tier::BitExact` — must decode bit-exactly. CI fails on any
-//!   divergence. FLAC is lossless so every well-formed fixture lives
-//!   here. All 18 fixtures graduated from `ReportOnly` once one full
-//!   CI round confirmed 100.0000% match per channel.
-//! * `Tier::ReportOnly` — log deltas, never gate CI. Reserved for
-//!   new fixtures whose reference WAV alignment hasn't been confirmed.
-//!
-//! The test logs `skip <name>: ...` and returns success when fixtures
-//! aren't present (standalone-crate CI checkout has no `docs/`).
+//! Require a nonempty, sample-exact comparison of the complete stream.
 
 use std::fs;
 use std::io::Cursor;
@@ -49,19 +43,6 @@ fn fixture_dir(name: &str) -> PathBuf {
     PathBuf::from("../../docs/audio/flac/fixtures").join(name)
 }
 
-#[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
-enum Tier {
-    /// Must produce sample-for-sample identical PCM. Test fails on
-    /// any divergence. FLAC is lossless so this is the eventual
-    /// landing zone for every well-formed fixture.
-    BitExact,
-    /// Decode is permitted to diverge from the FFmpeg reference;
-    /// per-channel deltas are logged but not asserted. All fixtures
-    /// start here per the brief.
-    ReportOnly,
-}
-
 struct CorpusCase {
     name: &'static str,
     /// Expected channels (sanity-check vs STREAMINFO). None to skip.
@@ -70,7 +51,6 @@ struct CorpusCase {
     sample_rate: Option<u32>,
     /// Expected bit depth. None to skip.
     bits_per_sample: Option<u16>,
-    tier: Tier,
 }
 
 /// Decoded PCM expressed as i32 samples per channel (frame-major), so
@@ -154,34 +134,18 @@ impl ChannelStat {
 /// Open `input.flac` through the `ContainerRegistry` and decode every
 /// packet. Returns the accumulated PCM as i32-per-channel-sample plus
 /// the channel count + sample rate + bit depth the demuxer advertised.
-fn decode_fixture_pcm(case: &CorpusCase) -> Option<DecodedPcm> {
+fn decode_fixture_pcm(case: &CorpusCase) -> DecodedPcm {
     let dir = fixture_dir(case.name);
     let flac_path = dir.join("input.flac");
-    let bytes = match fs::read(&flac_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, flac_path.display());
-            return None;
-        }
-    };
+    let bytes = fs::read(&flac_path).unwrap_or_else(|e| panic!("{}: {e}", flac_path.display()));
 
     let mut reg = ContainerRegistry::new();
     oxideav_flac::register_containers(&mut reg);
     let cursor: Box<dyn ReadSeek> = Box::new(Cursor::new(bytes));
-    let mut demux = match reg.open_demuxer("flac", cursor, &NullCodecResolver) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("skip {}: flac demuxer open failed: {e}", case.name);
-            return None;
-        }
-    };
-
-    let streams = demux.streams();
-    if streams.is_empty() {
-        eprintln!("skip {}: flac has no streams", case.name);
-        return None;
-    }
-    let stream = streams[0].clone();
+    let mut demux = reg
+        .open_demuxer("flac", cursor, &NullCodecResolver)
+        .unwrap_or_else(|e| panic!("{}: {e}", flac_path.display()));
+    let stream = demux.streams().first().expect("FLAC audio stream").clone();
     let params = stream.params.clone();
     let channels = params.channels.unwrap_or(0);
     let sample_rate = params.sample_rate.unwrap_or(0);
@@ -193,13 +157,11 @@ fn decode_fixture_pcm(case: &CorpusCase) -> Option<DecodedPcm> {
         .sample_format
         .map(|f| (f.bytes_per_sample() * 8) as u16)
         .unwrap_or(0);
-    if channels == 0 || sample_rate == 0 || bps == 0 {
-        eprintln!(
-            "skip {}: stream advertises bogus channels/rate/bps ({channels}/{sample_rate}/{bps})",
-            case.name
-        );
-        return None;
-    }
+    assert!(
+        channels > 0 && sample_rate > 0 && bps > 0,
+        "{}: invalid audio parameters",
+        case.name
+    );
     if let Some(want) = case.channels {
         assert_eq!(
             channels, want,
@@ -227,17 +189,10 @@ fn decode_fixture_pcm(case: &CorpusCase) -> Option<DecodedPcm> {
         );
     }
 
-    let mut decoder = match oxideav_flac::decoder::make_decoder(&params) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("skip {}: decoder ctor failed: {e}", case.name);
-            return None;
-        }
-    };
+    let mut decoder = oxideav_flac::decoder::make_decoder(&params).expect("FLAC decoder");
 
     let stream_index = stream.index;
     let mut samples: Vec<i32> = Vec::new();
-    let mut decoder_errors = 0usize;
     // Decoder-emitted byte stride per sample. Set on first audio frame
     // and used to derive the *actual* output bit depth (FLAC's
     // STREAMINFO maps via `output_format` so 1..=16 bps → S16,
@@ -247,25 +202,16 @@ fn decode_fixture_pcm(case: &CorpusCase) -> Option<DecodedPcm> {
         let pkt = match demux.next_packet() {
             Ok(p) => p,
             Err(Error::Eof) => break,
-            Err(e) => {
-                eprintln!(
-                    "{}: demux error after {} samples: {e}",
-                    case.name,
-                    samples.len()
-                );
-                break;
-            }
+            Err(e) => panic!(
+                "{}: demux failed after {} samples: {e}",
+                case.name,
+                samples.len()
+            ),
         };
         if pkt.stream_index != stream_index {
             continue;
         }
-        if let Err(e) = decoder.send_packet(&pkt) {
-            decoder_errors += 1;
-            if decoder_errors <= 3 {
-                eprintln!("{}: send_packet error: {e}", case.name);
-            }
-            continue;
-        }
+        decoder.send_packet(&pkt).expect("send FLAC packet");
         match decoder.receive_frame() {
             Ok(Frame::Audio(af)) => {
                 // Derive the byte stride per sample from the frame:
@@ -274,49 +220,26 @@ fn decode_fixture_pcm(case: &CorpusCase) -> Option<DecodedPcm> {
                 // mapping (e.g. 12 bps STREAMINFO decodes into S16 PCM,
                 // 20 bps decodes into S24, 8 bps decodes into U8).
                 let total = af.samples as usize * channels as usize;
-                let stride = af.data[0].len().checked_div(total).unwrap_or(0);
+                assert!(total > 0);
+                assert_eq!(af.data[0].len() % total, 0);
+                let stride = af.data[0].len() / total;
+                assert!((1..=4).contains(&stride));
                 if decoder_stride == 0 {
                     decoder_stride = stride;
                 }
+                assert_eq!(stride, decoder_stride);
                 append_pcm_samples(&af.data[0], stride, &mut samples);
             }
-            Ok(other) => {
-                eprintln!("{}: unexpected non-audio frame: {other:?}", case.name);
-            }
-            Err(Error::NeedMore) => continue,
-            Err(Error::Eof) => break,
-            Err(e) => {
-                decoder_errors += 1;
-                if decoder_errors <= 3 {
-                    eprintln!("{}: receive_frame error: {e}", case.name);
-                }
-            }
+            Ok(other) => panic!("{}: expected audio, got {other:?}", case.name),
+            Err(e) => panic!("{}: FLAC frame decode: {e}", case.name),
         }
     }
-    if decoder_errors > 0 {
-        eprintln!(
-            "{}: total decoder errors: {decoder_errors} (decoded {} samples / {} per channel)",
-            case.name,
-            samples.len(),
-            samples.len() / channels.max(1) as usize
-        );
-    }
-
-    // Prefer the stride observed from actual decoder output (drives the
-    // PSNR/diff-shift math); fall back to the param-level bps if the
-    // decoder produced no audio frames at all.
-    let actual_bps = if decoder_stride > 0 {
-        (decoder_stride * 8) as u16
-    } else {
-        bps
-    };
-
-    Some(DecodedPcm {
+    DecodedPcm {
         samples,
         channels,
         sample_rate,
-        bits_per_sample: actual_bps,
-    })
+        bits_per_sample: (decoder_stride * 8) as u16,
+    }
 }
 
 /// Convert the decoder's interleaved byte plane into i32 samples. The
@@ -528,17 +451,11 @@ fn parse_wav(bytes: &[u8]) -> Option<RefPcm> {
     })
 }
 
-fn read_reference(case: &CorpusCase) -> Option<RefPcm> {
+fn read_reference(case: &CorpusCase) -> RefPcm {
     let dir = fixture_dir(case.name);
     let wav_path = dir.join("expected.wav");
-    let bytes = match fs::read(&wav_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, wav_path.display());
-            return None;
-        }
-    };
-    parse_wav(&bytes)
+    let bytes = fs::read(&wav_path).unwrap_or_else(|e| panic!("{}: {e}", wav_path.display()));
+    parse_wav(&bytes).unwrap_or_else(|| panic!("{}: invalid WAV", wav_path.display()))
 }
 
 /// Compute per-channel match/PSNR statistics. Compares only the
@@ -592,16 +509,9 @@ fn compare(ours: &DecodedPcm, refp: &RefPcm) -> Vec<ChannelStat> {
     stats
 }
 
-/// Decode → compare → log → tier-aware assert.
 fn evaluate(case: &CorpusCase) {
-    eprintln!("--- {} (tier={:?}) ---", case.name, case.tier);
-    let Some(ours) = decode_fixture_pcm(case) else {
-        return;
-    };
-    let Some(refp) = read_reference(case) else {
-        eprintln!("{}: could not parse expected.wav", case.name);
-        return;
-    };
+    let ours = decode_fixture_pcm(case);
+    let refp = read_reference(case);
 
     eprintln!(
         "{}: decoded ch={} sr={} bps={} samples={} ({} frames); reference ch={} sr={} bps={}{} samples={} ({} frames)",
@@ -619,24 +529,21 @@ fn evaluate(case: &CorpusCase) {
         refp.samples.len() / refp.channels.max(1) as usize,
     );
 
-    if ours.channels != refp.channels {
-        eprintln!(
-            "{}: WARN channel count mismatch (decoded {} vs reference {})",
-            case.name, ours.channels, refp.channels
-        );
-    }
-    if ours.sample_rate != refp.sample_rate {
-        eprintln!(
-            "{}: WARN sample-rate mismatch (decoded {} vs reference {})",
-            case.name, ours.sample_rate, refp.sample_rate
-        );
-    }
-
+    assert_eq!(ours.channels, refp.channels, "{}: channel count", case.name);
+    assert_eq!(
+        ours.sample_rate, refp.sample_rate,
+        "{}: sample rate",
+        case.name
+    );
+    assert!(!refp.samples.is_empty(), "{}: empty reference", case.name);
+    assert_eq!(
+        ours.samples.len(),
+        refp.samples.len(),
+        "{}: sample count",
+        case.name
+    );
+    assert_eq!(ours.samples.len() % usize::from(ours.channels), 0);
     let stats = compare(&ours, &refp);
-    if stats.is_empty() {
-        eprintln!("{}: no overlapping channels to compare", case.name);
-        return;
-    }
 
     let peak_bps = ours.bits_per_sample.max(refp.bits_per_sample);
     let peak = ((1u64 << (peak_bps - 1)) - 1) as f64;
@@ -688,108 +595,97 @@ fn evaluate(case: &CorpusCase) {
         case.name, agg_pct, near_pct, max_err_overall, psnr_min,
     );
 
-    match case.tier {
-        Tier::BitExact => {
-            assert_eq!(
-                total_exact, total_samples,
-                "{}: not bit-exact (max_abs_err={} match={:.4}%)",
-                case.name, max_err_overall, agg_pct,
-            );
-        }
-        Tier::ReportOnly => {
-            // Logged; never gates CI. Fixtures graduate to BitExact
-            // after one CI round confirms a 100.00% match.
-        }
-    }
+    assert_eq!(
+        total_samples,
+        refp.samples.len(),
+        "all PCM samples must be compared"
+    );
+    assert_eq!(
+        total_exact, total_samples,
+        "{}: not bit-exact (max_abs_err={} match={:.4}%)",
+        case.name, max_err_overall, agg_pct,
+    );
 }
 
-// ---------------------------------------------------------------------------
-// Per-fixture tests — every entry maps 1:1 to a directory under
-// docs/audio/flac/fixtures/. FLAC is lossless so every well-formed
-// fixture round-trips bit-exactly through our decoder; the entries
-// below all sit at `Tier::BitExact` after one CI round confirmed a
-// 100.0000% match. Any future divergence is a real decoder regression
-// and CI hard-fails on it.
-// ---------------------------------------------------------------------------
-
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_constant_subframe_silence() {
     evaluate(&CorpusCase {
         name: "constant-subframe-silence",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_fixed_subframe_low_order() {
     evaluate(&CorpusCase {
         name: "fixed-subframe-low-order",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_left_right_channel_pair() {
     evaluate(&CorpusCase {
         name: "left-right-channel-pair",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_left_side_channel_pair() {
     evaluate(&CorpusCase {
         name: "left-side-channel-pair",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_lpc_subframe_typical_music() {
     evaluate(&CorpusCase {
         name: "lpc-subframe-typical-music",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_mid_side_channel_pair() {
     evaluate(&CorpusCase {
         name: "mid-side-channel-pair",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_mono_16bit_44100_fixed_blocksize() {
     evaluate(&CorpusCase {
         name: "mono-16bit-44100-fixed-blocksize",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_mono_8bit_22050() {
     // notes.md asks ffmpeg for `-bits_per_raw_sample 8 -sample_fmt s16`,
     // and the resulting STREAMINFO actually carries 16 bps (the file
@@ -800,55 +696,55 @@ fn corpus_mono_8bit_22050() {
         channels: Some(1),
         sample_rate: Some(22_050),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_right_side_channel_pair() {
     evaluate(&CorpusCase {
         name: "right-side-channel-pair",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_stereo_16bit_44100_fixed() {
     evaluate(&CorpusCase {
         name: "stereo-16bit-44100-fixed",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_stereo_16bit_44100_small_blocksize() {
     evaluate(&CorpusCase {
         name: "stereo-16bit-44100-small-blocksize",
         channels: Some(2),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_stereo_24bit_96000() {
     evaluate(&CorpusCase {
         name: "stereo-24bit-96000",
         channels: Some(2),
         sample_rate: Some(96_000),
         bits_per_sample: Some(24),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_stereo_32bit_192000() {
     // Despite the fixture name, ffmpeg actually muxes the FLAC stream
     // at 24 bps (the `file` command and STREAMINFO both report 24).
@@ -860,61 +756,60 @@ fn corpus_stereo_32bit_192000() {
         channels: Some(2),
         sample_rate: Some(192_000),
         bits_per_sample: Some(24),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_surround_7_1_24bit_48000() {
     evaluate(&CorpusCase {
         name: "surround-7_1-24bit-48000",
         channels: Some(8),
         sample_rate: Some(48_000),
         bits_per_sample: Some(24),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_verbatim_subframe_noise() {
     evaluate(&CorpusCase {
         name: "verbatim-subframe-noise",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_with_padding_block() {
     evaluate(&CorpusCase {
         name: "with-padding-block",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_with_picture_block() {
     evaluate(&CorpusCase {
         name: "with-picture-block",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/audio/flac/fixtures checkout"]
 fn corpus_with_vorbis_comment() {
     evaluate(&CorpusCase {
         name: "with-vorbis-comment",
         channels: Some(1),
         sample_rate: Some(44_100),
         bits_per_sample: Some(16),
-        tier: Tier::BitExact,
     });
 }
