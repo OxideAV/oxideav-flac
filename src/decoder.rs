@@ -156,7 +156,22 @@ fn container_bits(format: SampleFormat) -> u32 {
     }
 }
 
+/// Drop what a container puts in front of the metadata blocks. The Ogg
+/// demuxer hands over the whole mapping packet (RFC 9639 §10.1: `0x7F
+/// "FLAC"`, a two-byte version, a two-byte header count, then the `fLaC`
+/// signature); other carriers may keep the signature alone.
+fn metadata_blocks(extradata: &[u8]) -> &[u8] {
+    const OGG_MAPPING_LEN: usize = 5 + 2 + 2;
+    let blocks = if extradata.starts_with(b"\x7fFLAC") {
+        extradata.get(OGG_MAPPING_LEN..).unwrap_or(&[])
+    } else {
+        extradata
+    };
+    blocks.strip_prefix(b"fLaC").unwrap_or(blocks)
+}
+
 fn find_streaminfo(extradata: &[u8]) -> Result<StreamInfo> {
+    let extradata = metadata_blocks(extradata);
     let mut i = 0;
     while i + 4 <= extradata.len() {
         let hdr = BlockHeader::parse(&extradata[i..i + 4])?;
@@ -525,6 +540,30 @@ mod tests {
         p.sample_rate = Some(44_100);
         p.extradata = streaminfo_extradata(bps);
         p
+    }
+
+    /// The Ogg mapping packet, whole or cut to the signature, describes
+    /// the stream exactly like the bare blocks do (RFC 9639 §10.1).
+    #[test]
+    fn make_decoder_accepts_ogg_mapping_packet_and_signature() {
+        let blocks = streaminfo_extradata(16);
+        let signed = [b"fLaC".as_slice(), &blocks].concat();
+        let mapped = [b"\x7fFLAC\x01\x00\x00\x01".as_slice(), &signed].concat();
+        for extradata in [signed, mapped] {
+            let mut params = make_params(16);
+            params.extradata = extradata;
+            let shape = make_decoder(&params)
+                .expect("prefixed extradata")
+                .output_params()
+                .expect("known from STREAMINFO");
+            assert_eq!(shape.sample_rate, Some(44_100));
+            assert_eq!(shape.sample_format, Some(SampleFormat::S16));
+        }
+        // A mapping packet with nothing behind it is refused, not read
+        // past its end.
+        let mut params = make_params(16);
+        params.extradata = b"\x7fFLAC\x01".to_vec();
+        assert!(make_decoder(&params).is_err());
     }
 
     #[test]
