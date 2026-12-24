@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.15](https://github.com/OxideAV/oxideav-flac/compare/v0.0.14...v0.0.15) - 2026-12-24
+
+### Other
+
+- Move the fuzz harness to dlsym 0.2
+
 ## [0.0.14](https://github.com/OxideAV/oxideav-flac/compare/v0.0.13...v0.0.14) - 2026-12-13
 
 ### Other
