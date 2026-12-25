@@ -566,6 +566,27 @@ mod tests {
         assert!(make_decoder(&params).is_err());
     }
 
+    /// Every proper prefix of a prefixed extradata (Ogg mapping packet or
+    /// `fLaC`-signed blocks) is an error, never a panic or a read past
+    /// the end.
+    #[test]
+    fn make_decoder_rejects_truncated_prefixed_extradata() {
+        let blocks = streaminfo_extradata(16);
+        let signed = [b"fLaC".as_slice(), &blocks].concat();
+        let mapped = [b"\x7fFLAC\x01\x00\x00\x01".as_slice(), &signed].concat();
+        for full in [&signed, &mapped] {
+            for cut in 0..full.len() {
+                let mut params = make_params(16);
+                params.extradata = full[..cut].to_vec();
+                assert!(
+                    make_decoder(&params).is_err(),
+                    "extradata cut to {cut} of {} bytes must be refused",
+                    full.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn make_decoder_accepts_8_12_16_20_24_32_bps() {
         // 8 bps used to construct a decoder that emitted S16 bytes
