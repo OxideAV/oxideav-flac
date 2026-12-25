@@ -544,7 +544,6 @@ fn boundary_sweep() {
             cc,
         );
     }
-
 }
 
 fuzz_target!(|data: &[u8]| {

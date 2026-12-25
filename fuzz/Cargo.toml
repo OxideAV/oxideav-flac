@@ -28,7 +28,7 @@ oxideav-core = "0.1"
 # — we only inspect the public C headers (<libavcodec/avcodec.h>,
 # <libavutil/frame.h>, <libavutil/samplefmt.h>) for function signatures
 # + opaque pointer typedefs.
-dlsym = "0.0.2"
+dlsym = "0.2.1"
 
 [dependencies.oxideav-flac]
 path = ".."
