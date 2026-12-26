@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.16](https://github.com/OxideAV/oxideav-flac/compare/v0.0.15...v0.0.16) - 2026-12-26
+
+### Fixed
+
+- fixup for #17: pin that every truncated prefixed extradata is refused
+
+### Other
+
+- Merge remote-tracking branch 'origin/master' into ogg-mapping
+- Decode FLAC in Ogg: accept the mapping packet as extradata
+
 ### Fixed
 
 - FLAC in Ogg decodes: the mapping packet the Ogg demuxer passes as
