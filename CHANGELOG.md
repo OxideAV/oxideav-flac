@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.17](https://github.com/OxideAV/oxideav-flac/compare/v0.0.16...v0.0.17) - 2026-12-27
+
+### Other
+
+- Require oxideav-core 0.3
+
 ## [0.0.16](https://github.com/OxideAV/oxideav-flac/compare/v0.0.15...v0.0.16) - 2026-12-26
 
 ### Fixed
